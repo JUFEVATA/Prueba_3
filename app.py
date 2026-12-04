@@ -1,6 +1,5 @@
 import streamlit as st
 import pandas as pd
-import plotly.express as px
 
 st.set_page_config(
     page_title="Visualizador rápido de datos",
@@ -22,8 +21,9 @@ if archivo is None:
     st.subheader("¿Qué puedes hacer?")
     st.write(
         "- Consultar una vista previa de los datos.\n"
-        "- Revisar dimensiones y tipos de columnas.\n"
-        "- Generar gráficos de barras, histogramas, dispersión y líneas."
+        "- Revisar dimensiones, tipos de columnas y valores nulos.\n"
+        "- Crear histogramas, gráficos de barras, dispersión y líneas.\n"
+        "- Consultar estadísticas descriptivas y correlaciones."
     )
     st.stop()
 
@@ -36,6 +36,12 @@ try:
             df = pd.read_csv(archivo, encoding="latin-1")
     else:
         df = pd.read_excel(archivo)
+except ImportError:
+    st.error(
+        "Falta una dependencia para leer este archivo. "
+        "Agrega 'openpyxl' al archivo requirements.txt y vuelve a desplegar."
+    )
+    st.stop()
 except Exception as error:
     st.error(f"No fue posible leer el archivo: {error}")
     st.stop()
@@ -44,7 +50,6 @@ if df.empty:
     st.warning("El archivo no contiene filas.")
     st.stop()
 
-# Limpieza básica de nombres de columnas
 df.columns = [str(col).strip() for col in df.columns]
 
 st.success(f"Archivo cargado: {archivo.name}")
@@ -68,8 +73,8 @@ with tab_datos:
     st.subheader("Vista previa")
     cantidad = st.slider(
         "Filas que deseas mostrar",
-        min_value=5,
-        max_value=max(5, min(100, total_filas)),
+        min_value=1,
+        max_value=min(100, total_filas),
         value=min(10, total_filas),
     )
     st.dataframe(df.head(cantidad), use_container_width=True)
@@ -87,7 +92,6 @@ with tab_datos:
 
 with tab_graficos:
     st.subheader("Crear una visualización")
-
     tipo_grafico = st.selectbox(
         "Tipo de gráfico",
         ["Histograma", "Barras", "Dispersión", "Líneas"],
@@ -98,13 +102,15 @@ with tab_graficos:
             st.warning("No se encontraron columnas numéricas.")
         else:
             columna = st.selectbox("Variable numérica", columnas_numericas)
-            fig = px.histogram(
-                df,
-                x=columna,
-                title=f"Distribución de {columna}",
-                nbins=30,
-            )
-            st.plotly_chart(fig, use_container_width=True)
+            valores = df[columna].dropna()
+            if valores.empty:
+                st.warning("La columna seleccionada no tiene datos válidos.")
+            else:
+                frecuencias = pd.cut(valores, bins=30).value_counts().sort_index()
+                histograma = frecuencias.rename("Frecuencia").to_frame()
+                histograma.index = histograma.index.astype(str)
+                st.bar_chart(histograma)
+                st.caption(f"Distribución de la variable: {columna}")
 
     elif tipo_grafico == "Barras":
         opciones = columnas_categoricas or df.columns.tolist()
@@ -115,16 +121,10 @@ with tab_graficos:
             .astype(str)
             .value_counts()
             .head(20)
-            .rename_axis(eje_x)
-            .reset_index(name="Cantidad")
+            .rename("Cantidad")
         )
-        fig = px.bar(
-            conteo,
-            x=eje_x,
-            y="Cantidad",
-            title=f"Frecuencia de {eje_x}",
-        )
-        st.plotly_chart(fig, use_container_width=True)
+        st.bar_chart(conteo)
+        st.caption(f"Frecuencia de {eje_x} (máximo 20 categorías).")
 
     elif tipo_grafico == "Dispersión":
         if len(columnas_numericas) < 2:
@@ -133,34 +133,27 @@ with tab_graficos:
             x = st.selectbox("Variable para eje X", columnas_numericas)
             opciones_y = [col for col in columnas_numericas if col != x]
             y = st.selectbox("Variable para eje Y", opciones_y)
-            color = st.selectbox(
-                "Agrupar por color (opcional)",
-                ["Ninguna"] + columnas_categoricas,
-            )
-            fig = px.scatter(
-                df,
-                x=x,
-                y=y,
-                color=None if color == "Ninguna" else color,
-                title=f"{y} frente a {x}",
-            )
-            st.plotly_chart(fig, use_container_width=True)
+            datos = df[[x, y]].dropna()
+            if datos.empty:
+                st.warning("No hay suficientes datos válidos para graficar.")
+            else:
+                st.scatter_chart(datos, x=x, y=y)
+                st.caption(f"{y} frente a {x}")
 
-    else:  # Líneas
+    else:
         if not columnas_numericas:
             st.warning("No se encontraron columnas numéricas.")
         else:
-            eje_x = st.selectbox("Eje X", df.columns.tolist())
+            eje_x = st.selectbox("Variable para eje X", df.columns.tolist())
             eje_y = st.selectbox("Variable numérica (eje Y)", columnas_numericas)
             datos_linea = df[[eje_x, eje_y]].dropna()
-            fig = px.line(
-                datos_linea,
-                x=eje_x,
-                y=eje_y,
-                markers=True,
-                title=f"Evolución de {eje_y}",
-            )
-            st.plotly_chart(fig, use_container_width=True)
+            if datos_linea.empty:
+                st.warning("No hay suficientes datos válidos para graficar.")
+            else:
+                # Streamlit necesita una columna de índice para el eje X.
+                datos_linea = datos_linea.set_index(eje_x)
+                st.line_chart(datos_linea)
+                st.caption(f"Evolución de {eje_y}")
 
 with tab_resumen:
     st.subheader("Estadísticas descriptivas")
@@ -172,16 +165,7 @@ with tab_resumen:
         st.subheader("Matriz de correlación")
         if len(columnas_numericas) >= 2:
             correlacion = df[columnas_numericas].corr(numeric_only=True)
-            fig = px.imshow(
-                correlacion,
-                text_auto=".2f",
-                aspect="auto",
-                title="Correlación entre variables numéricas",
-                color_continuous_scale="RdBu",
-                zmin=-1,
-                zmax=1,
-            )
-            st.plotly_chart(fig, use_container_width=True)
+            st.dataframe(correlacion.round(3), use_container_width=True)
         else:
             st.info("Se necesitan dos o más columnas numéricas para calcular correlaciones.")
     else:
